@@ -1,0 +1,4 @@
+# Pinned SSH host keys for the hosts in allowed-ssh-hosts.txt.
+# Get a key with `ssh-keyscan -t ed25519 <host>` on the host machine and
+# compare its fingerprint with the one the provider publishes, for example:
+# github.com ssh-ed25519 AAAA...

@@ -19,6 +19,14 @@ storage.googleapis.com
 .anthropic.com
 .claude.com
 
+# OpenAI (Codex, when INSTALL_CODEX=true)
+.openai.com
+.chatgpt.com
+.oaiusercontent.com
+
+# Tidewave
+.tidewave.ai
+
 # Telemetry
 .sentry.io
 .statsig.com

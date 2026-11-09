@@ -56,7 +56,17 @@ Edit `.devcontainer/allowed-domains.txt` to add or remove domains:
 cdn.example.com       # matches cdn.example.com only
 ```
 
-After changing the file, rebuild the container with `make dc.rebuild`.
+After changing the file, apply it to the running container with `make dc.firewall.reload` (no rebuild). The same command applies `allowed-ssh-hosts.txt` and `allowed-host-ports.txt`.
+
+## Allowing host services and SSH
+
+`host.docker.internal` leads to every service on your host's localhost, so the firewall opens only the TCP ports listed in `.devcontainer/allowed-host-ports.txt`. Postgres (`5432`) is open by default. Add a line per port, for example `6379` for Redis.
+
+SSH (port 22) is blocked by default. To push over SSH:
+
+1. Add the exact hostname to `.devcontainer/allowed-ssh-hosts.txt` (for example `github.com`). The firewall resolves it and opens port 22 to those IPs only.
+2. Pin its host key in `.devcontainer/setup/ssh_known_hosts`. Get it with `ssh-keyscan -t ed25519 github.com` on your host and compare the fingerprint with the one the provider publishes. `StrictHostKeyChecking` refuses hosts without a pinned key.
+3. Uncomment `SSH_AUTH_SOCK` and the `ssh-auth.sock` mount in `devcontainer.json`. OrbStack and Docker Desktop forward your host's SSH agent there, so the private key never enters the container.
 
 ## Adding environment variables
 
@@ -74,6 +84,13 @@ For secrets and values that should refresh from your host on each container rest
 ```
 
 The `${localEnv:VAR_NAME}` syntax pulls the value from your host machine's environment. Set these variables in your shell profile (e.g., `~/.zshrc`) or use `direnv` or `dotenv`.
+
+Alternatively, create `.devcontainer/local-env.sh`. When it exists, `make dc.up`, `dc.rebuild`, and `dc.shell` source it on the host right before they start the devcontainer CLI, so it can export secrets read from a password manager:
+
+```bash
+# .devcontainer/local-env.sh
+export MY_API_KEY=$(op read "op://Dev/My API/key")
+```
 
 ### `containerEnv`
 For configuration that is baked in at container creation time and does not change between restarts:
@@ -100,7 +117,7 @@ config/secrets.yml
 **/.env
 ```
 
-By default, `.env` and `.env.*` are protected. Edit the file to add project-specific paths, then rebuild with `make dc.rebuild`.
+By default, `.env` and `.env.*` are protected. Edit the file to add project-specific paths, then rebuild with `make dc.rebuild`. The container reads the copy baked into the image, never the workspace file, so an agent cannot empty the list before the next start. A match that is a symlink to a file outside `/workspace` is skipped.
 
 ### Project-level deny rules
 
@@ -133,7 +150,7 @@ The `devcontainer.json` sets `DATABASE_HOST` to `host.docker.internal` via `remo
 
 ## Git
 
-Git is available inside the container with `safe.directory` pre-configured for `/workspace` and all worktree paths. Credentials are forwarded automatically by the devcontainer CLI when your host has a Git credential helper configured (e.g. `gh auth`).
+Git is available inside the container with `safe.directory` pre-configured for `/workspace` and all worktree paths. Credentials are forwarded automatically by the devcontainer CLI when your host has a Git credential helper configured (e.g. `gh auth`). `GIT_TERMINAL_PROMPT=0` makes Git fail instead of waiting for a password prompt. For Git over SSH, see [Allowing host services and SSH](#allowing-host-services-and-ssh).
 
 ## How the firewall works
 
@@ -141,17 +158,25 @@ The container uses a layered approach to make `--dangerously-skip-permissions` s
 
 ### Network isolation
 
-All outbound HTTP/HTTPS traffic is transparently intercepted by [Squid](https://www.squid-cache.org/) and filtered against the domain allowlist in `allowed-domains.txt`. Unlike a traditional forward proxy that relies on processes respecting `HTTP_PROXY` environment variables, this uses iptables `REDIRECT` rules to catch **all** traffic regardless of the client. HTTP is filtered by `Host` header, HTTPS by reading the SNI hostname from the TLS ClientHello via peek-and-splice — no TLS decryption happens. All other outbound traffic (except DNS, localhost, and the Docker host network) is dropped by default.
+All outbound HTTP/HTTPS traffic is transparently intercepted by [Squid](https://www.squid-cache.org/) and filtered against the domain allowlist in `allowed-domains.txt`. Unlike a traditional forward proxy that relies on processes respecting `HTTP_PROXY` environment variables, this uses iptables `REDIRECT` rules to catch **all** traffic regardless of the client. HTTP is filtered by `Host` header, HTTPS by reading the SNI hostname from the TLS ClientHello via peek-and-splice — no TLS decryption happens. All other outbound traffic is dropped by default, with these exceptions:
 
-On container start, `init-firewall.sh` verifies the rules by confirming that blocked domains are unreachable and allowed domains are reachable. If any check fails, the container will not start.
+- **localhost**
+- **DNS**, only to the resolvers in `/etc/resolv.conf`. Other DNS servers are blocked, so they cannot be used to send data out.
+- **Docker host**, only the TCP ports in `allowed-host-ports.txt`
+- **SSH**, only to the IPs of the hosts in `allowed-ssh-hosts.txt`
+
+IPv6 is limited to loopback, because Squid and every allowlist are IPv4 only.
+
+The firewall is installed by the image's entrypoint, before the Dev Containers CLI starts anything else in the container. On every start, `init-firewall.sh` verifies the rules: blocked domains, SSH and DNS servers must be unreachable, allowed domains and the resolver must be reachable, and the IPv6 policies must be `DROP`. If any check fails, the container will not start.
 
 ### Known limitations
 
 The firewall reduces the attack surface significantly but is not a complete sandbox:
 
-- **No general sudo:** The `dev` user only has scoped sudo access for the firewall init script. Claude cannot escalate privileges to flush iptables rules or modify system configuration. If you need general sudo for ad-hoc tasks, you can add it back in the Dockerfile, but this weakens the firewall guarantee.
+- **No general sudo:** The `dev` user only has scoped sudo access for the two init scripts baked into the image (`/usr/local/bin/init-firewall.sh` and `/usr/local/bin/init-file-protection.sh`). Never add a sudo rule for a script under `/workspace`: `dev` can edit it, so it would give root. The init scripts read their configuration only from the image and touch files in `/workspace` and `~/.claude` only as `dev`, so a symlink there cannot redirect a root write. Claude cannot escalate privileges to flush iptables rules or modify system configuration. If you need general sudo for ad-hoc tasks, you can add it back in the Dockerfile, but this weakens the firewall guarantee.
+- **DNS through the resolver:** Queries to the allowed resolver are still recursive, so a process can encode data in names under a domain it controls.
 - **Runtime environment variables:** The `.env` deny rules prevent reading `.env` *files*, but secrets injected via `remoteEnv` are still visible through `printenv` or `/proc/self/environ`. Avoid putting highly sensitive secrets in `remoteEnv` if this is a concern.
-- **Non-HTTP protocols:** The firewall only restricts ports 80 and 443. Traffic on other ports (other than DNS and localhost) is blocked by the default DROP policy, but if you add custom allow rules, those channels are unfiltered.
+- **Non-HTTP protocols:** The firewall only filters ports 80 and 443 by domain. Traffic on other ports is blocked by the default DROP policy, except for the DNS, host-port, and SSH exceptions above. Those channels are not filtered by content.
 
 ## Design decisions
 
@@ -162,7 +187,7 @@ The firewall reduces the attack surface significantly but is not a complete sand
 The Dockerfile uses `hexpm/elixir` as the base image. To change the Elixir or OTP version, edit the build args at the top of `.devcontainer/Dockerfile`:
 
 ```dockerfile
-ARG ELIXIR_VERSION=1.20.3
-ARG OTP_VERSION=29.0.5
-ARG DEBIAN_VERSION=trixie-20260803-slim
+ARG ELIXIR_VERSION=1.20.4
+ARG OTP_VERSION=29.1.2
+ARG DEBIAN_VERSION=trixie-20261020-slim
 ```

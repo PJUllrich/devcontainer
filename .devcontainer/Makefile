@@ -4,6 +4,11 @@
 # resolved independently of the caller's working directory.
 HERE := $(patsubst %/,%,$(dir $(realpath $(lastword $(MAKEFILE_LIST)))))
 
+# Optional, per project: .devcontainer/local-env.sh exports host variables that
+# devcontainer.json reads with ${localEnv:…} (for example secrets from a password
+# manager). Sourced in the same shell line as the devcontainer command it feeds.
+load_local_env = if [ -f "$(HERE)/local-env.sh" ]; then . "$(HERE)/local-env.sh"; fi;
+
 define require_devcontainer
 	@if [ "$$DEVCONTAINER" != "true" ]; then echo "Error: This command must be run inside the devcontainer." >&2; exit 1; fi
 endef
@@ -25,7 +30,7 @@ list:
 		"make dc.status"         "Show whether the devcontainer is running" \
 		"make dc.stop"           "Stop the devcontainer (keeps container)" \
 		"make dc.rebuild"        "Rebuild and start the devcontainer" \
-		"make dc.firewall.reload" "Apply an edited allowed-domains.txt (no rebuild)" \
+		"make dc.firewall.reload" "Apply edited allowlists (no rebuild)" \
 		"make dc.down"           "Stop and remove the devcontainer" \
 		"make dc.down.volumes"   "Remove the node_modules, build, and deps volumes" \
 		"make dc.shell"          "Open a shell inside the devcontainer" \
@@ -57,7 +62,7 @@ list:
 		"" ""
 
 dc.up:
-	devcontainer up --workspace-folder .
+	@$(load_local_env) devcontainer up --workspace-folder .
 
 dc.status:
 	@id=$$(docker ps -qf "label=devcontainer.local_folder=$(CURDIR)"); \
@@ -70,27 +75,27 @@ dc.stop:
 
 dc.rebuild:
 	@$(MAKE) dc.down
-	devcontainer up --workspace-folder .
+	@$(load_local_env) devcontainer up --workspace-folder .
 
 dc.rebuild.force:
 	@$(MAKE) dc.down
-	devcontainer up --build-no-cache --workspace-folder .
+	@$(load_local_env) devcontainer up --build-no-cache --workspace-folder .
 
 # Apply an edited .devcontainer/allowed-domains.txt to the RUNNING container
 # without a rebuild. The allowlist is baked into the image at build time
 # (Dockerfile COPY → /etc/squid/allowed-domains.txt), so a plain restart won't
 # pick up edits; this copies the new list in and reloads the proxy firewall
-# (regenerates the SSL SNI regex, restarts Squid, reapplies the iptables rules)
-# exactly as postStartCommand does — no rebuild, no app downtime.
+# (regenerates the SSL SNI regex, reloads Squid, reapplies the iptables rules)
+# with the same baked script container startup runs — no rebuild, no app downtime.
 dc.firewall.reload:
 	@id=$$(docker ps -qf "label=devcontainer.local_folder=$(CURDIR)"); \
 	if [ -z "$$id" ]; then echo "No devcontainer running (start it with 'make dc.up')."; exit 1; fi; \
-	echo "Refreshing allowlist in $$id from $(HERE)/allowed-domains.txt ..."; \
-	docker cp "$(HERE)/allowed-domains.txt" "$$id:/etc/squid/allowed-domains.txt"; \
-	docker exec -u root "$$id" sh -c 'squid -k shutdown >/dev/null 2>&1 || true; \
-		for i in 1 2 3 4 5; do pgrep -x squid >/dev/null 2>&1 || break; sleep 1; done; \
-		/usr/local/bin/init-firewall.sh'; \
-	echo "Firewall reloaded with the updated allowed-domains.txt (no rebuild)."
+	echo "Refreshing allowlists in $$id from $(HERE) ..."; \
+	docker cp "$(HERE)/allowed-domains.txt" "$$id:/etc/squid/allowed-domains.txt" && \
+	docker cp "$(HERE)/allowed-ssh-hosts.txt" "$$id:/etc/devcontainer/allowed-ssh-hosts.txt" && \
+	docker cp "$(HERE)/allowed-host-ports.txt" "$$id:/etc/devcontainer/allowed-host-ports.txt" && \
+	docker exec -u root "$$id" /usr/local/bin/init-firewall.sh && \
+	echo "Firewall reloaded with the updated allowlists (no rebuild)."
 
 dc.down:
 	@id=$$(docker ps -aqf "label=devcontainer.local_folder=$(CURDIR)"); \
@@ -104,7 +109,7 @@ dc.down.volumes:
 	$(call remove_volume,-native)
 
 dc.shell:
-	exec devcontainer exec --workspace-folder . zsh
+	@$(load_local_env) exec devcontainer exec --workspace-folder . zsh
 
 dc.claude:
 	$(require_devcontainer)

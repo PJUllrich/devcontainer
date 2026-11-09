@@ -1,0 +1,13 @@
+# TCP ports the devcontainer may reach on the Docker host.
+#
+# host.docker.internal (and the container's /24 network) lead to every service
+# that listens on the host's localhost, not only your Docker Compose services.
+# init-firewall.sh opens only the ports here. Apply edits with
+# `make dc.firewall.reload`.
+
+# Postgres
+5432
+
+# Add other services the app needs, for example:
+# 6379   # Redis
+# 9000   # MinIO S3 API

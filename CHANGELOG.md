@@ -1,5 +1,29 @@
 # Changelog
 
+## 2026-11-09
+
+### Security
+- **No root through workspace scripts:** The sudo rule permitted `bash /workspace/.devcontainer/setup/init-file-protection.sh` and the missing `init-git-https.sh`. `dev` can write to `/workspace`, so either one gave root. Sudo now permits only the two scripts baked into `/usr/local/bin`, and `postStartCommand` runs the baked copy.
+- **Symlink-safe file protection:** `init-file-protection.sh` wrote `~/.claude/projects/-workspace/settings.json` as root, so a symlink there (for example to `/etc/ld.so.preload`) gave `dev` a root-owned file to control. The script now reads and writes `~/.claude` only as `dev`, keeps its shadow files in a root-owned folder instead of `/tmp`, and skips protected paths that resolve outside `/workspace`.
+- **Baked protected-paths list:** The script read `/workspace/.devcontainer/protected-paths.txt` first, so an agent could empty it and expose `.env` on the next start. It now reads only the copy in the image; edits need `make dc.rebuild`.
+- **Host ports allowlist:** `host.docker.internal` and the host /24 network were fully open, which reached every service on the host's localhost. Only the TCP ports in the new `allowed-host-ports.txt` are open (Postgres by default).
+- **DNS only to the resolver:** UDP 53 was open to every IP. DNS now goes only to the nameservers in `/etc/resolv.conf`.
+- **IPv6 blocked:** `ip6tables` had no rules, so IPv6 traffic would bypass Squid and every allowlist once the runtime assigns an IPv6 address. IPv6 is now loopback only.
+- **Firewall before everything else:** The image's entrypoint installs the firewall, so it no longer depends on the Dev Containers CLI running `postStartCommand` first.
+- **Localhost-only ports:** Published ports bind to `127.0.0.1`, so the local network cannot reach them.
+
+### Added
+- **SSH allowlist:** `allowed-ssh-hosts.txt` opens port 22 to the IPs of listed hosts only, with pinned host keys in `setup/ssh_known_hosts`, `BatchMode`, and `StrictHostKeyChecking`. Agent forwarding through OrbStack / Docker Desktop is prepared (commented out) in `devcontainer.json`.
+- **`local-env.sh` hook:** `make dc.up`, `dc.rebuild`, and `dc.shell` source `.devcontainer/local-env.sh` when it exists, for example to read secrets from a password manager.
+- **Codex state volume:** `~/.codex` lives on a per-project volume, so Codex stays signed in across rebuilds. OpenAI and Tidewave domains are in the default allowlist.
+- **`--init` and container name:** The container is named after the project folder and reaps zombie processes.
+- **More firewall checks:** Startup also verifies that DNS to other servers is blocked, that the resolver answers, and that the IPv6 policies are `DROP`.
+
+### Changed
+- **Build volumes:** `_build` and `deps` live on per-project volumes instead of `MIX_BUILD_PATH`/`MIX_DEPS_PATH` folders in the bind mount, which avoids over-recompiles from unreliable virtiofs mtimes. A `priv/native` volume for Rustler projects is prepared (commented out).
+- **`make dc.firewall.reload`:** Also applies `allowed-ssh-hosts.txt` and `allowed-host-ports.txt`, and reloads Squid in place instead of a restart.
+- **Base image:** Elixir 1.20.4, OTP 29.1.2, Debian trixie-20261020.
+
 ## 2026-05-29
 
 ### Added

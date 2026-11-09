@@ -1,0 +1,9 @@
+# SSH client defaults inside the devcontainer (installed as
+# /etc/ssh/ssh_config.d/devcontainer.conf). Keys come only from a forwarded
+# SSH agent (see SSH_AUTH_SOCK in devcontainer.json); host keys come only from
+# /etc/ssh/ssh_known_hosts (setup/ssh_known_hosts).
+Host *
+    # Never prompt (a prompt would hang git or an agent).
+    BatchMode yes
+    # Refuse hosts whose key is not pinned in setup/ssh_known_hosts.
+    StrictHostKeyChecking yes

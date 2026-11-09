@@ -1,6 +1,6 @@
-ARG ELIXIR_VERSION=1.20.3
-ARG OTP_VERSION=29.0.5
-ARG DEBIAN_VERSION=trixie-20260803-slim
+ARG ELIXIR_VERSION=1.20.4
+ARG OTP_VERSION=29.1.2
+ARG DEBIAN_VERSION=trixie-20261020-slim
 
 ARG NODE_VERSION=24.18.1
 
@@ -94,9 +94,10 @@ ENV DEVCONTAINER=true
 
 # Create workspace and config directories
 RUN mkdir -p /workspace /home/$USERNAME/.local/bin /home/$USERNAME/.claude \
-    /home/$USERNAME/.mix /home/$USERNAME/.hex \
+    /home/$USERNAME/.codex /home/$USERNAME/.mix /home/$USERNAME/.hex \
     && chown -R $USERNAME:$USERNAME /workspace /home/$USERNAME/.local \
-    /home/$USERNAME/.claude /home/$USERNAME/.mix /home/$USERNAME/.hex
+    /home/$USERNAME/.claude /home/$USERNAME/.codex /home/$USERNAME/.mix \
+    /home/$USERNAME/.hex
 
 WORKDIR /workspace
 
@@ -192,9 +193,18 @@ RUN if [ "$INSTALL_TIDEWAVE" = "true" ]; then \
 COPY setup/squid.conf /etc/squid/squid.conf
 COPY allowed-domains.txt /etc/squid/allowed-domains.txt
 COPY protected-paths.txt /etc/devcontainer/protected-paths.txt
-COPY setup/init-firewall.sh setup/init-file-protection.sh /usr/local/bin/
+COPY allowed-ssh-hosts.txt /etc/devcontainer/allowed-ssh-hosts.txt
+COPY allowed-host-ports.txt /etc/devcontainer/allowed-host-ports.txt
+COPY setup/ssh_config /etc/ssh/ssh_config.d/devcontainer.conf
+COPY setup/ssh_known_hosts /etc/ssh/ssh_known_hosts
+COPY setup/init-firewall.sh setup/init-file-protection.sh setup/devcontainer-entrypoint.sh /usr/local/bin/
 USER root
-RUN chmod +x /usr/local/bin/init-firewall.sh /usr/local/bin/init-file-protection.sh && \
-    echo "$USERNAME ALL=(root) NOPASSWD: /usr/local/bin/init-firewall.sh, /usr/local/bin/init-file-protection.sh, /usr/bin/bash /workspace/.devcontainer/setup/init-file-protection.sh, /usr/bin/bash /workspace/.devcontainer/setup/init-git-https.sh" > /etc/sudoers.d/$USERNAME-firewall && \
+# Sudo may only run the root-owned copies baked into the image. Never permit a
+# script under /workspace: dev can write there, so it would be root for dev.
+RUN chmod +x /usr/local/bin/init-firewall.sh /usr/local/bin/init-file-protection.sh \
+    /usr/local/bin/devcontainer-entrypoint.sh && \
+    echo "$USERNAME ALL=(root) NOPASSWD: /usr/local/bin/init-firewall.sh, /usr/local/bin/init-file-protection.sh" > /etc/sudoers.d/$USERNAME-firewall && \
     chmod 0440 /etc/sudoers.d/$USERNAME-firewall
 USER $USERNAME
+
+ENTRYPOINT ["/usr/local/bin/devcontainer-entrypoint.sh"]

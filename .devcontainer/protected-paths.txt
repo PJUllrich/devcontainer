@@ -4,6 +4,9 @@
 # sees an empty file (or empty directory) while the host is unaffected.
 # Patterns are matched with `find` inside /workspace.
 #
+# The container reads the copy baked into the image, never this workspace
+# file (an agent could empty it). Apply edits with `make dc.rebuild`.
+#
 # Supported syntax:
 #   .env              Exact filename in the project root
 #   .env.*            Glob pattern in the project root

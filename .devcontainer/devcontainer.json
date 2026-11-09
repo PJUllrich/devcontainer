@@ -15,28 +15,61 @@
   },
   // Add any ports that you want to forward from the devcontainer to localhost here.
   // Currently adds the Phoenix (4000) and Tidewave (9832) ports but maps Tidewave to `localhost:9833` (not 9832)
-  // to avoid clashes with your local Tidewave installation.
-  "runArgs": ["--cap-add=NET_ADMIN", "--cap-add=NET_RAW", "--cap-add=SYS_ADMIN", "-p", "4000:4000", "-p", "9833:9832"],
+  // to avoid clashes with your local Tidewave installation. All bind to 127.0.0.1 only, so the
+  // local network can't reach them.
+  "runArgs": [
+    // Name the container after the project folder instead of Docker's random name.
+    "--name", "${localWorkspaceFolderBasename}",
+    // PID 1 is otherwise `sleep infinity`, which never reaps orphaned children,
+    // so exited processes (for example `git`) pile up as zombies.
+    "--init",
+    "--cap-add=NET_ADMIN",
+    "--cap-add=NET_RAW",
+    "--cap-add=SYS_ADMIN",
+    "-p", "127.0.0.1:4000:4000",
+    "-p", "127.0.0.1:9833:9832"
+  ],
   // Default configuration (baked in at container creation)
   "containerEnv": {
     "CLAUDE_CONFIG_DIR": "/home/dev/.claude",
+    "CODEX_HOME": "/home/dev/.codex",
     "POWERLEVEL9K_DISABLE_GITSTATUS": "false",
-    // Separate _build and deps from the host to avoid compile lock conflicts
-    // and platform mismatch (macOS host vs Linux container).
-    "MIX_BUILD_PATH": "/workspace/_build/devcontainer",
-    "MIX_DEPS_PATH": "/workspace/deps/devcontainer",
+    // Never drop to an interactive HTTPS credential prompt (would hang git).
+    "GIT_TERMINAL_PROMPT": "0",
+    // Git over SSH: uncomment this and the matching mount below, then add the host
+    // to allowed-ssh-hosts.txt and its host key to setup/ssh_known_hosts.
+    // OrbStack and Docker Desktop forward the host's SSH agent at this path.
+    // "SSH_AUTH_SOCK": "/run/host-services/ssh-auth.sock",
   },
   "initializeCommand": "mkdir -p .claude",
   "remoteUser": "dev",
   "mounts": [
     "source=${localWorkspaceFolder}/.claude,target=/home/dev/.claude,type=bind,consistency=cached",
+    // Preserve Codex authentication and settings when the container is removed.
+    "source=${localWorkspaceFolderBasename}-codex,target=/home/dev/.codex,type=volume",
     "source=${localEnv:HOME}/.gitconfig,target=/home/dev/.gitconfig,type=bind,consistency=cached",
+    // The host's SSH agent (OrbStack / Docker Desktop). See SSH_AUTH_SOCK above.
+    // "source=/run/host-services/ssh-auth.sock,target=/run/host-services/ssh-auth.sock,type=bind",
     // Keep node_modules inside the container to avoid syncing platform-specific
     // binaries to the host and to improve install/build performance.
     "source=${localWorkspaceFolderBasename}-node-modules,target=/workspace/assets/node_modules,type=volume",
+    // Keep _build and deps on container-native volumes rather than the
+    // workspace bind mount. Bind mounts on macOS (virtiofs) report unreliable
+    // mtimes, which makes mix recompile far too much. Native volumes give
+    // reliable mtimes and faster builds, and keep the Linux build artifacts
+    // apart from a macOS build on the host.
+    "source=${localWorkspaceFolderBasename}-build,target=/workspace/_build,type=volume",
+    "source=${localWorkspaceFolderBasename}-deps,target=/workspace/deps,type=volume",
+    // Rustler projects: also keep the compiled NIFs off the host.
+    // "source=${localWorkspaceFolderBasename}-native,target=/workspace/priv/native,type=volume",
   ],
   "workspaceMount": "source=${localWorkspaceFolder},target=/workspace,type=bind,consistency=delegated",
   "workspaceFolder": "/workspace",
-  "postStartCommand": "sudo /usr/local/bin/init-firewall.sh && sudo bash /workspace/.devcontainer/setup/init-file-protection.sh",
+  // Preserve the image ENTRYPOINT so the egress firewall is installed before
+  // the Dev Containers keepalive command starts.
+  "overrideCommand": false,
+  // Run the root-owned copy from the image, never the workspace copy (dev can
+  // edit that one). Edits to the script or protected-paths.txt need a rebuild.
+  "postStartCommand": "sudo /usr/local/bin/init-file-protection.sh",
   "waitFor": "postStartCommand",
 }

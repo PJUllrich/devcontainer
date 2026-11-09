@@ -6,32 +6,68 @@
 # 2. Creates Claude project-level settings with deny rules as a
 #    secondary safeguard.
 #
-# Must run as root (for mount --bind).
+# Must run as root (for mount --bind). Everything under /workspace and
+# /home/dev is writable by the dev user, so this script reads its
+# configuration only from the image and touches dev-owned paths only as dev.
 
 set -euo pipefail
 
+DEV_USER="dev"
+DEV_HOME="/home/dev"
+
+# The copy baked into the image. Never read the workspace copy: dev can edit
+# it, and an emptied list would expose the files on the next start. Apply
+# edits with `make dc.rebuild`.
+PROTECTED_PATHS="/etc/devcontainer/protected-paths.txt"
+
+# Root-owned home for the empty shadow files. /tmp is world-writable, so dev
+# could create the shadow files there first.
+SHADOW_DIR="/run/devcontainer-protected"
+
 # --- Fix ownership of Docker volume mounts (created as root by default) ---
-[ -d /workspace/assets/node_modules ] && chown dev:dev /workspace/assets/node_modules
+# These paths are separate named-volume mount points, so ownership inherited
+# from the workspace bind mount does not apply to them.
+for volume_path in \
+    /home/dev/.codex \
+    /workspace/assets/node_modules \
+    /workspace/_build \
+    /workspace/deps \
+    /workspace/priv/native; do
+    [ -d "$volume_path" ] && chown "$DEV_USER:$DEV_USER" "$volume_path"
+done
 
 # --- Protect sensitive files ---
+mkdir -p "$SHADOW_DIR"
+chown root:root "$SHADOW_DIR"
+chmod 0755 "$SHADOW_DIR"
+
 shadow_path() {
-    [ -e "$1" ] || return 0
-    local target="/tmp/protected-$(echo "$1" | tr '/' '-')"
-    if [ -f "$1" ]; then
+    local resolved
+    # A match can be a symlink that dev created. Resolve it so the mount
+    # cannot land on a file outside the workspace (for example in /etc).
+    resolved=$(realpath -e -- "$1" 2>/dev/null) || return 0
+    case "$resolved" in
+        /workspace/*) ;;
+        *)
+            echo "  Skipped: $1 resolves outside /workspace ($resolved)" >&2
+            return 0
+            ;;
+    esac
+
+    local shadow_name
+    shadow_name=$(echo "$resolved" | tr '/' '-')
+    local target="$SHADOW_DIR/protected$shadow_name"
+    if [ -f "$resolved" ]; then
         touch "$target"
-    elif [ -d "$1" ]; then
+    elif [ -d "$resolved" ]; then
         mkdir -p "$target"
+    else
+        return 0
     fi
-    mount --bind "$target" "$1"
-    echo "  Protected: $1"
+    mount --bind "$target" "$resolved"
+    echo "  Protected: $resolved"
 }
 
-# Prefer the workspace copy (bind-mounted, always up to date) over the baked-in image copy
-if [ -f "/workspace/.devcontainer/protected-paths.txt" ]; then
-    PROTECTED_PATHS="/workspace/.devcontainer/protected-paths.txt"
-else
-    PROTECTED_PATHS="/etc/devcontainer/protected-paths.txt"
-fi
 if [ -f "$PROTECTED_PATHS" ]; then
     while IFS= read -r pattern; do
         [[ "$pattern" =~ ^[[:space:]]*# ]] && continue
@@ -52,12 +88,15 @@ else
 fi
 
 # --- Set up Claude project settings ---
-DEV_HOME="/home/dev"
+# ~/.claude is a bind mount that dev controls, so a path in it can be a
+# symlink to a system file. Read and write it only as dev; root only builds
+# the JSON.
 PROJECT_DIR="${DEV_HOME}/.claude/projects/-workspace"
 SETTINGS_FILE="${PROJECT_DIR}/settings.json"
 
-mkdir -p "$PROJECT_DIR"
-chown -R dev:dev "$PROJECT_DIR"
+as_dev() {
+    runuser -u "$DEV_USER" -- "$@"
+}
 
 DENY_RULES="[]"
 if [ -f "$PROTECTED_PATHS" ]; then
@@ -72,13 +111,16 @@ if [ -f "$PROTECTED_PATHS" ]; then
     done < "$PROTECTED_PATHS"
 fi
 
+as_dev mkdir -p "$PROJECT_DIR"
+
 # Merge deny rules into existing settings (preserves user-added config)
-if [ -f "$SETTINGS_FILE" ]; then
-    UPDATED=$(jq --argjson rules "$DENY_RULES" '.permissions.deny = $rules' "$SETTINGS_FILE")
-    echo "$UPDATED" > "$SETTINGS_FILE"
-    echo "Updated Claude settings: $SETTINGS_FILE"
+CURRENT_SETTINGS="{}"
+if as_dev test -f "$SETTINGS_FILE"; then
+    CURRENT_SETTINGS=$(as_dev cat "$SETTINGS_FILE")
+    SETTINGS_ACTION="Updated"
 else
-    jq -n --argjson rules "$DENY_RULES" '{"permissions": {"deny": $rules}}' > "$SETTINGS_FILE"
-    echo "Created Claude settings: $SETTINGS_FILE"
+    SETTINGS_ACTION="Created"
 fi
-chown dev:dev "$SETTINGS_FILE"
+UPDATED=$(echo "$CURRENT_SETTINGS" | jq --argjson rules "$DENY_RULES" '.permissions.deny = $rules')
+echo "$UPDATED" | as_dev tee "$SETTINGS_FILE" >/dev/null
+echo "$SETTINGS_ACTION Claude settings: $SETTINGS_FILE"

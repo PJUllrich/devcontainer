@@ -1,0 +1,11 @@
+# Hosts the devcontainer may reach over SSH (TCP port 22).
+#
+# Squid (allowed-domains.txt) filters only HTTP/HTTPS, so SSH is allowed by IP:
+# init-firewall.sh resolves each host here to its IPv4 addresses and opens port
+# 22 to those addresses only. Use exact hostnames; leading-dot wildcards cannot
+# be resolved and are skipped. Apply edits with `make dc.firewall.reload`.
+#
+# Every host here also needs its host key in setup/ssh_known_hosts, because
+# setup/ssh_config sets StrictHostKeyChecking. Empty by default: no SSH.
+
+# github.com
